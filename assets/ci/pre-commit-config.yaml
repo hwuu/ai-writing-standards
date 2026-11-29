@@ -1,0 +1,11 @@
+# pre-commit 本地卡点示例
+# 用法：把本文件内容合并到仓库根目录的 .pre-commit-config.yaml，
+#       把 style_lint.py 放到 ci/style_lint.py，然后 pre-commit install。
+- repo: local
+  hooks:
+    - id: style-lint
+      name: 写作规范机械规则检查
+      entry: python3 ci/style_lint.py
+      language: system
+      files: '\.(md|txt)$'
+      # ERROR 级问题（长句、降低N倍、全角数字等）会阻断提交

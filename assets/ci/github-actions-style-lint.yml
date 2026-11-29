@@ -1,0 +1,26 @@
+# GitHub Actions 文档规范门禁示例
+# 用法：把本文件复制为仓库的 .github/workflows/style-lint.yml，
+#       把 style_lint.py 复制到仓库的 ci/style_lint.py，按需修改监控目录。
+name: style-lint
+
+on:
+  pull_request:
+    paths:
+      - "docs/**/*.md"
+      - "README.md"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 写作规范机械规则检查
+        run: |
+          files=$(find docs -name '*.md' 2>/dev/null; [ -f README.md ] && echo README.md)
+          if [ -z "$files" ]; then
+            echo "没有需要检查的 Markdown 文件"
+            exit 0
+          fi
+          python3 ci/style_lint.py $files
+        # ERROR 级问题会让本步骤退出码为 1，从而阻断 PR 合并

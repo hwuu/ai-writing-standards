@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""style_lint 回归测试：每个模式都实际执行一遍，检查退出码与关键输出。
+
+用法: python3 scripts/test_style_lint.py
+"""
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LINT = os.path.join(HERE, "style_lint.py")
+
+BAD = """---
+name: t
+---
+
+# 标题。
+
+## 第一节
+
+这是一个测试句子，其中包含全角数字１２３４５和省略号。。。以及感叹号连用！！的违规。
+
+性能优化后延迟降低了 3 倍，效率显著提升，系统更加强大和高效灵活可扩展。
+
+```
+代码块里的 ！！！ 。。。 １２３ 不报
+```
+
+行内代码里的 `禁止 ！！ 连用` 不报。
+
+> 引用块里的。。。不报
+"""
+
+DOC = """<title>测试文档</title>
+
+# 1. 背景
+
+本文定义节点验收方案。hw-mon（节点健康监控系统）负责在役监控，scheduler 调度验收，故障节点会被 cordon。
+
+第二段继续说明背景，没有新术语。hw-mon 的数据也会被复用。
+
+# 2. 设计
+
+## 2.1 组件
+
+scheduler 打 taint，inspector 执行隔离。cordon 是 k8s 的不可调度标记。
+
+## 2.2 流程
+
+```mermaid
+flowchart LR
+    A --> B
+```
+
+流程从 scheduler 发现节点开始。
+
+# 3. 实现
+
+webhook 注入 toleration。
+"""
+
+CHECKS = []
+
+
+def run(*args):
+    p = subprocess.run([sys.executable, LINT, *args], capture_output=True, text=True)
+    return p.returncode, p.stdout + p.stderr
+
+
+def check(name, cond, detail=""):
+    CHECKS.append((name, cond))
+    print(f"{'PASS' if cond else 'FAIL'}  {name}" + (f"  ({detail})" if detail and not cond else ""))
+
+
+def main():
+    with tempfile.TemporaryDirectory() as d:
+        bad = os.path.join(d, "bad.md")
+        doc = os.path.join(d, "doc.md")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write(BAD)
+        with open(doc, "w", encoding="utf-8") as f:
+            f.write(DOC)
+
+        code, out = run(bad)
+        errs = [ln for ln in out.splitlines() if ln.startswith("[ERROR]")]
+        check("红线：坏样例检出 5 个 ERROR", len(errs) == 5, f"实际 {len(errs)}")
+        check("红线：退出码为 1", code == 1, f"实际 {code}")
+        check("红线：行号含 frontmatter 偏移（标题在第 5 行）", "第5行 标题末尾点号" in out)
+        check("红线：代码块/行内代码/引用块不报", out.count("省略号不规范") == 1)
+        check("读感指标：默认输出", "读感指标" in out)
+
+        code, out = run("--quiet", bad)
+        check("--quiet：不输出读感指标", "读感指标" not in out and code == 1)
+
+        long_doc = os.path.join(d, "long.md")
+        with open(long_doc, "w", encoding="utf-8") as f:
+            f.write(DOC + "\n" + "这是凑足篇幅的说明段落，描述验收流程的细节与边界。\n\n" * 10)
+        code, out = run(long_doc)
+        check("读感指标：新术语行可运行", "新术语:" in out and code == 0, out[-300:])
+
+        fixed = os.path.join(d, "fix.md")
+        with open(fixed, "w", encoding="utf-8") as f:
+            f.write(BAD)
+        run("--fix", fixed)
+        with open(fixed, encoding="utf-8") as f:
+            once = f.read()
+        run("--fix", fixed)
+        with open(fixed, encoding="utf-8") as f:
+            twice = f.read()
+        check("--fix：幂等", once == twice)
+        check("--fix：frontmatter 不改", once.startswith("---\nname: t\n---"))
+
+        code, out = run("--outline", doc)
+        check("--outline：退出码 0", code == 0, f"实际 {code}")
+        check("--outline：标出无导语的节", "无导语" in out)
+        check("--outline：统计 mermaid 图", any("组件" not in ln and "流程" in ln and "· 1 |" in ln
+                                               for ln in out.splitlines()), out)
+
+        code, out = run("--terms", doc)
+        check("--terms：退出码 0", code == 0, f"实际 {code}")
+        check("--terms：三类计数（hw-mon 首现即定义、cordon 后置、scheduler 未见）",
+              "拉丁术语 3 个：首现即定义 1、后置定义 1、未见定义 1" in out, out)
+        check("--terms：「X 是…」定义识别为后置定义（cordon）", "[后置定义] cordon：第 5 行首现，第 13 行才定义" in out, out)
+        check("--terms：未定义术语列出（scheduler）", "[未见定义] scheduler" in out, out)
+
+        code, out = run("--skim", doc)
+        check("--skim：退出码 0", code == 0, f"实际 {code}")
+        check("--skim：保留各节首段", "本文定义节点验收方案" in out and "流程从 scheduler 发现节点开始" in out, out)
+        check("--skim：删去非首段", "第二段继续说明背景" not in out, out)
+        check("--skim：保留 mermaid 图", "flowchart LR" in out, out)
+
+        code, out = run("--section", "11", doc)
+        check("--section：退出码 0", code == 0, f"实际 {code}")
+        check("--section：只含本节原文", "scheduler 打 taint" in out and "webhook" not in out.split("本节原文")[1], out)
+        check("--section：不带前文", "本文定义节点验收方案" not in out, out)
+        code, out = run("--section", "11", "--with-prefix", doc)
+        check("--section --with-prefix：带前文", "本文定义节点验收方案" in out and code == 0, out)
+
+        cn = os.path.join(d, "cn.md")
+        with open(cn, "w", encoding="utf-8") as f:
+            f.write("# 中文术语\n\n方案引入**配额**判定，配额分两档。巡检是定时跑的健康检查。"
+                    "首现即用**基线**，基线稍后展开。\n\n补两句：**配额**与巡检都常见；"
+                    "批次由 scheduler 轮转，批次类型分 first 和 after_repair。\n")
+        code, out = run("--terms", cn)
+        check("中文候选：无定义的报出（配额/基线）",
+              "[中文候选] 配额" in out and "[中文候选] 基线" in out, out)
+        try:
+            import jieba  # noqa: F401
+            check("中文候选：统计通道抓出未被加粗的（批次）", "[中文候选] 批次" in out, out)
+        except ImportError:
+            check("中文候选：无 jieba 时降级并提示安装", "pip install jieba" in out, out)
+        check("中文候选：有定义句式的不报（巡检）", "[中文候选] 巡检" not in out, out)
+        wl = os.path.join(d, "wl.txt")
+        with open(wl, "w", encoding="utf-8") as f:
+            f.write("Pod\n")
+        code, out = run("--terms", "--prereq", wl, doc)
+        check("--prereq：词表内的 Pod 不再列入未见定义", "[未见定义] Pod" not in out, out)
+        check("--prereq：词表外的 scheduler 仍列出", "[未见定义] scheduler" in out, out)
+        check("--prereq：显示过滤计数", "先决知识词表已过滤" in out, out)
+        code, _ = run("--terms", "--prereq", doc)
+        check("--prereq 缺文件参数：退出码 2", code == 2, f"实际 {code}")
+
+        code, _ = run("--bogus", doc)
+        check("未知参数：退出码 2", code == 2, f"实际 {code}")
+        code, _ = run("--section", "abc", doc)
+        check("--section 参数错误：退出码 2", code == 2, f"实际 {code}")
+
+    failed = [n for n, ok in CHECKS if not ok]
+    print(f"\n{len(CHECKS) - len(failed)}/{len(CHECKS)} 通过")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
