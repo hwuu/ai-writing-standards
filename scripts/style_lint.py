@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""写作规范机械规则检查器（style_lint）v2.1
+"""写作规范机械规则检查器（style_lint）v2.2
 
 对 Markdown / 纯文本文件提供以下处理：
 
   红线检查   ERROR/WARN 级问题，影响退出码（句长、降低N倍、标点、数值、标题结构）
   读感指标   报告性输出，不影响退出码（句长节奏、段落与小节分布、新术语密度、
-             防御性句式、无指标形容词、数据断言出处提示）
+             防御性句式、无指标形容词、数据断言出处提示、读出声提示）
   逐节剖面   --outline：逐节列出标题、行数、句均长、新术语数、图表数、首句，标出无导语的节——
              审查时先只读骨架判断全文逻辑，再逐节下钻（分层线性审查的全文层）
   术语账本   --terms：出现两次以上的拉丁术语，标出首现行与疑似定义行，
@@ -42,6 +42,12 @@ v2.1 变更:
     --section [--with-prefix] 分节提取
   - 句长变异系数只度量离散程度，不度量序列相关性（打乱句序后数值不变），
     不能据此判断「分形节奏」；分节节奏看 --outline 的逐节剖面
+
+v2.2 变更:
+  - 新增读感指标：读出声提示——翻译腔/电报腔固定句式与开发口语词的命中候选
+    （报告性，不影响退出码）。固定句式只覆盖约两三成真实案例，完整检查靠审校模式
+    F14-F16 的人工朗读遍；带上义词保护，「接收图片」不报「收图」、「连接上电源」
+    不报「上电」
 
 自动修复范围（只改不会出错的项）:
   全角数字→半角 | 。。。/中文语境 ... →…… | 标题末尾点号 | 中英文之间补空格
@@ -186,6 +192,36 @@ VAGUE_WORDS = [
     "显著提升", "显著提高", "显著改善", "大幅提升",
 ]
 
+# 读出声提示（报告性候选，不挡门禁）：翻译腔/电报腔的固定句式与开发口语词。
+# 固定句式只能覆盖约两三成真实案例，完整检查靠审校模式 F14-F16 的人工朗读遍。
+# 黑话词带上义词保护，避免把正常说法误报：「接收图片」不含「收图」、「连接上电源」
+# 不含「上电」、「真机会」「日更新」是别的词。
+READ_ALOUD_PATTERNS = [
+    ("在……的状态下", re.compile(r"在[^，。；、]{1,12}的状态下")),
+    ("处于……状态", re.compile(r"处于[^，。；、]{1,12}状态")),
+    ("和……相同的", re.compile(r"和[^，。；、]{1,12}相同的")),
+    ("建立在……上面", re.compile(r"建立在[^，。；、]{1,12}(?:上面|之上)")),
+    ("在……上继续", re.compile(r"在[^，。；、]{1,10}上继续")),
+    ("依据在……里", re.compile(r"依据在")),
+    ("X 是……的地方", re.compile(r"是[^，。；、]{1,15}的地方")),
+    ("……也包括在内", re.compile(r"也包括在内")),
+    ("……即可", re.compile(r"即可")),
+]
+DEV_SLANG = [
+    ("参考实现", re.compile(r"参考实现")),
+    ("真机", re.compile(r"真机(?!会)")),
+    ("裸屏", re.compile(r"裸屏")),
+    ("收图", re.compile(r"(?<!接)收图(?!片)")),
+    ("出图", re.compile(r"(?<!输)出图(?!片)")),
+    ("日更", re.compile(r"日更(?!新)")),
+    ("跨重启", re.compile(r"跨重启")),
+    ("上电", re.compile(r"(?<!接)上电(?!源|压|流|路)")),
+    ("编进", re.compile(r"编进")),
+    ("编好", re.compile(r"编好")),
+    ("配好", re.compile(r"配好")),
+    ("调程序", re.compile(r"调程序")),
+]
+
 # 拉丁术语：组件名、缩写、字段名等，中文技术文档里新概念的主要载体
 LATIN_TERM = re.compile(r"[A-Za-z][A-Za-z0-9_.-]*[A-Za-z0-9]")
 STOPWORDS = {
@@ -290,6 +326,16 @@ def compute_metrics(lines):
             unlinked.append(i)
     if unlinked:
         m["断言无出处"] = unlinked
+    # 读出声提示：翻译腔/电报腔固定句式与开发口语词（报告性候选，判别靠人工朗读）
+    for key, table in (("读出声提示", READ_ALOUD_PATTERNS), ("开发口语", DEV_SLANG)):
+        hits = {}
+        for i, s in iter_body(lines):
+            s = re.sub(r"`[^`]*`", "", s)  # 行内代码里讨论模式本身（如例句库），不计
+            for name, pat in table:
+                if pat.search(s):
+                    hits.setdefault(name, []).append(i)
+        if hits:
+            m[key] = hits
     return m
 
 
@@ -323,6 +369,18 @@ def print_metrics(path, m):
         print(f"  无指标词: {sum(m['无指标词'].values())} 处（{detail}）")
     if "断言无出处" in m:
         print(f"  数据断言无出处: {len(m['断言无出处'])} 处（第 {', '.join(map(str, m['断言无出处']))} 行）")
+    if "读出声提示" in m:
+        detail = ", ".join(f"{k} ×{len(v)}" for k, v in m["读出声提示"].items())
+        rows = sorted({i for v in m["读出声提示"].values() for i in v})
+        where = f"，第 {', '.join(map(str, rows))} 行" if len(rows) <= 8 else f"，共 {len(rows)} 行"
+        print(f"  读出声提示: {sum(len(v) for v in m['读出声提示'].values())} 处（{detail}）{where}"
+              "——翻译腔/电报腔固定句式候选，只覆盖小部分真实案例，完整判别靠审校 F14~F16 朗读")
+    if "开发口语" in m:
+        detail = ", ".join(f"{k} ×{len(v)}" for k, v in m["开发口语"].items())
+        rows = sorted({i for v in m["开发口语"].values() for i in v})
+        where = f"，第 {', '.join(map(str, rows))} 行" if len(rows) <= 8 else f"，共 {len(rows)} 行"
+        print(f"  开发口语: {sum(len(v) for v in m['开发口语'].values())} 处（{detail}）{where}"
+              "——压缩语候选，是否算黑话取决于读者群，人工判读")
 
 
 # ---------- 自动修复 ----------

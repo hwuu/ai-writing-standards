@@ -93,6 +93,22 @@ def main():
         code, out = run("--quiet", bad)
         check("--quiet：不输出读感指标", "读感指标" not in out and code == 1)
 
+        lang = os.path.join(d, "lang.md")
+        with open(lang, "w", encoding="utf-8") as f:
+            f.write("# 读出声样例\n\n"
+                    "在断电的状态下，屏幕不耗电。系统处于等待状态。\n\n"
+                    "连接上电源以后，网页文件跟固件一起编进去。开发板接收图片，程序会输出图片。\n\n"
+                    "初始化命令照抄即可。\n")
+        code, out = run(lang)
+        check("读出声提示：固定句式命中并计数",
+              "读出声提示: 3 处（在……的状态下 ×1, 处于……状态 ×1, ……即可 ×1）" in out, out)
+        check("读出声提示：开发口语候选", "开发口语: 1 处（编进 ×1）" in out, out)
+        check("读出声提示：不影响退出码", code == 0, f"实际 {code}")
+        check("读出声提示：上义词不误报（接收/输出图片、连接上电源）",
+              "收图" not in out and "出图" not in out and "上电" not in out, out)
+        code, out = run("--quiet", lang)
+        check("--quiet：不输出读出声提示", "读出声提示" not in out and code == 0, out)
+
         long_doc = os.path.join(d, "long.md")
         with open(long_doc, "w", encoding="utf-8") as f:
             f.write(DOC + "\n" + "这是凑足篇幅的说明段落，描述验收流程的细节与边界。\n\n" * 10)
