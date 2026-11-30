@@ -3,6 +3,7 @@
 
 用法: python3 scripts/test_style_lint.py
 """
+import json
 import os
 import subprocess
 import sys
@@ -176,6 +177,119 @@ def main():
         check("--prereq：显示过滤计数", "先决知识词表已过滤" in out, out)
         code, _ = run("--terms", "--prereq", doc)
         check("--prereq 缺文件参数：退出码 2", code == 2, f"实际 {code}")
+
+        # v2.3：视图带原文行号
+        code, out = run("--skim", doc)
+        check("--skim：带原文行号", "L3: # 1. 背景" in out and "L5: 本文定义节点验收方案" in out, out)
+        code, out = run("--section", "11", "--with-prefix", doc)
+        check("--section：前文与本节都带原文行号", "L5: 本文定义节点验收方案" in out and "L13: scheduler 打 taint" in out, out)
+
+        # v2.3：读者已知的工具预筛
+        known = os.path.join(d, "known.md")
+        with open(known, "w", encoding="utf-8") as f:
+            f.write("# 节点验收\n\n## 1. 概述\n\n验收任务的超时时间设为 20 分钟，重试次数为 3 次。重试都失败时开一张返修单。\n\n"
+                    "## 2. 流程\n\n如前所述，不合格的节点不进池。参数细节见 7.2 节，流程见第 1 节。\n\n"
+                    "重试次数设为 5 次。输出目录下文会详细说明。返修单是工单系统里的一类工单。\n")
+        code, out = run(known)
+        check("回指提示：报出回指语及行号", "回指提示: 1 处（如前所述 ×1），第 9 行" in out, out)
+        check("交叉引用：目标节不存在的被标出，存在的通过",
+              "交叉引用: 2 处，第 9, 9 行；目标不存在：第9行「见 7.2 节」" in out, out)
+        check("承诺账本：报出「下文会」的位置", "承诺账本: 1 处，第 11 行" in out, out)
+        check("参数取值：同名参数取值不一致",
+              "参数取值: 1 个参数多处出现" in out and "重试次数：第5行「重试次数为 3 次」；第11行「重试次数设为 5 次」" in out, out)
+        code, out = run("--quiet", known)
+        check("--quiet：不输出新的读感提示", "回指提示" not in out and "参数取值" not in out and code == 0, out)
+
+        # v2.3：审查流水线
+        rev = os.path.join(d, "rev")
+        code, out = run("--review-plan", "--depth", "standard", "--out", rev, "--genre", "tutorial", doc)
+        check("--review-plan：退出码 0，标准档 6 个任务", code == 0 and "新增任务 6（累计 6）" in out, out)
+        with open(os.path.join(rev, "plan.json"), encoding="utf-8") as f:
+            plan = json.load(f)
+        ids = {t["id"] for t in plan["tasks"]}
+        check("--review-plan：任务覆盖六个包", ids == {"r1-P1-skim", "r1-P2-u01", "r1-P3-c01", "r1-P4-all",
+                                                 "r1-P5-c01", "r1-P6-c01"}, ids)
+        views = os.path.join(rev, "views")
+        with open(os.path.join(views, "u01.md"), encoding="utf-8") as f:
+            u01 = f.read()
+        check("--review-plan：单元视图带行号，首个单元也有术语线索",
+              "L13: scheduler 打 taint" in u01 and "这是第一个单元" in u01 and "先用后解候选" in u01, u01)
+        check("--review-plan：先用后解候选（拉丁术语 cordon）", "cordon（第 5 行先用，第 13 行才解释）" in u01, u01)
+        revk = os.path.join(d, "rev-known")
+        code, out = run("--review-plan", "--out", revk, "--genre", "tech", known)
+        with open(os.path.join(revk, "views", "u01.md"), encoding="utf-8") as f:
+            uk = f.read()
+        check("--review-plan：从定义句反查中文词的先用后解", code == 0 and "返修单（第 5 行先用，第 11 行才解释）" in uk, uk)
+        with open(os.path.join(rev, "tasks", "r1-P5-c01.md"), encoding="utf-8") as f:
+            task = f.read()
+        check("--review-plan：任务指令内嵌检查包与输出路径", "检查包 P5" in task and "findings/r1-P5-c01.md" in task, task)
+        check("--review-plan：教程文体用教程场景包", "r1-P6-c01" in ids and plan["tasks"][-1]["pkg_file"] == "P6-genre-tutorial.md")
+
+        code, out = run("--review-status", rev)
+        check("--review-status：没有输出时退出码 1 并列出缺项", code == 1 and "审完：缺项" in out and "r1-P1-skim（无输出）" in out, out)
+
+        fdir = os.path.join(rev, "findings")
+        os.makedirs(fdir, exist_ok=True)
+        for t in plan["tasks"]:
+            body = "".join(f"OK {it}\n" for it in t["items"]) + "DONE\n"
+            if t["id"] == "r1-P5-c01":
+                body = ("FIND F14 13 minor 「scheduler 打 taint」→ 换成日常说法\n"
+                        "FIND F16 13 minor 「inspector 执行隔离」→ 补全语法成分\n"
+                        "FIND F13 99 minor 「webhook 注入 toleration」→ 行号错、引文能找回\n"
+                        "OK F15\nDONE\n")
+            if t["id"] == "r1-P2-u01":
+                body += "## 稳固\n- 节点验收方案\n"
+            with open(os.path.join(fdir, t["id"] + ".md"), "w", encoding="utf-8") as f:
+                f.write(body)
+        code, out = run("--review-status", rev)
+        check("--review-status：覆盖满但未核实时退出码 1", code == 1 and "覆盖：33/33" in out and "核实：0/3 条有结论" in out, out)
+        check("--review-status：引文回查纠正行号", "其中行号由引文纠正 1" in out and "对不上 0" in out, out)
+        with open(os.path.join(rev, "verdicts.md"), "w", encoding="utf-8") as f:
+            f.write("VERDICT r1-P5-c01#1 adopt 换说法\nVERDICT r1-P5-c01#2 reject 读着自然\nVERDICT r1-P5-c01#3 adopt\n")
+        code, out = run("--review-status", rev)
+        check("--review-status：核实齐全后审完 OK，退出码 0", code == 0 and "审完：OK" in out and "改完：未开始" in out, out)
+        code, out = run("--review-status", "--gate", "fix", rev)
+        check("--review-status --gate fix：未开始修改时退出码 1", code == 1 and "改完：未开始" in out, out)
+        with open(os.path.join(rev, "fixes.md"), "w", encoding="utf-8") as f:
+            f.write("FIXED r1-P5-c01#1 L13 「scheduler 给节点打污点」\n")
+        code, out = run("--review-status", "--gate", "fix", rev)
+        check("--review-status --gate fix：只处理一部分时退出码 1", code == 1 and "已处理 1/2" in out and "改完：缺项" in out, out)
+        with open(os.path.join(rev, "fixes.md"), "w", encoding="utf-8") as f:
+            f.write("FIXED r1-P5-c01#1 L13 「scheduler 给节点打污点」\nFIXED r1-P5-c01#3 L26 「webhook 注入容忍度」\n")
+        code, out = run("--review-status", "--gate", "fix", rev)
+        check("--review-status --gate fix：采纳项全部处理后退出码 0", code == 0 and "改完：OK" in out, out)
+
+        with open(os.path.join(fdir, "r1-P1-skim.md"), "a", encoding="utf-8") as f:
+            f.seek(0, 0)
+            f.write("FIND F10 5 blocker 「这句话在原文里不存在」→ 测试\nOK F12\nOK 标题主线\nDONE\n")
+        code, out = run("--review-status", rev)
+        check("--review-status：引文对不上原文时退出码 1", code == 1 and "引文对不上（1）" in out, out)
+        with open(os.path.join(fdir, "r1-P1-skim.md"), "w", encoding="utf-8") as f:
+            f.write("OK F10\nOK F12\nOK 标题主线\nDONE\n")
+
+        key = os.path.join(d, "key.tsv")
+        with open(key, "w", encoding="utf-8") as f:
+            f.write("id\titem\tline\tanchor\tnote\nK1\tF14\t13\tscheduler 打 taint\t\nK2\tF9\t13\tinspector\t\n"
+                    "T1\tTRAP\t13\tcordon\t\nT2\tTRAP\t13\tscheduler 打 taint\t\n")
+        code, out = run("--review-score", rev, key)
+        check("--review-score：识别、类别不同、干扰项",
+              code == 0 and "答案 2 条：识别 1，定位到行但类别不同 1，未定位 0" in out and "干扰项：1/2 被标" in out, out)
+
+        code, out = run("--review-plan", "--round", "2", "--out", rev, "--genre", "tutorial", doc)
+        check("--review-plan --round 2：只重审读出声与逐节两个包", code == 0 and "新增任务 2（累计 8）" in out
+              and "r2-P5-c01" in out and "r2-P2-u01" in out, out)
+        quick = os.path.join(d, "quick")
+        code, out = run("--review-plan", "--depth", "quick", "--out", quick, doc)
+        check("--review-plan --depth quick：三个包各一个任务", code == 0 and "新增任务 3（累计 3）" in out, out)
+        mail = os.path.join(d, "mail.md")
+        with open(mail, "w", encoding="utf-8") as f:
+            f.write("【请配合】接口超时时间从 30 秒改为 10 秒，11 月 27 日前完成。\n\n背景一句话：30 秒导致上游重试堆积。\n")
+        code, out = run("--review-plan", "--out", os.path.join(d, "auto"), mail)
+        check("--review-plan：一屏内无标题的文稿自动选快速档", code == 0 and "深度 quick" in out, out)
+        code, _ = run("--review-plan", "--depth", "bogus", doc)
+        check("--review-plan 参数错误：退出码 2", code == 2, f"实际 {code}")
+        code, _ = run("--review-status", "--gate", "bogus", rev)
+        check("--review-status 参数错误：退出码 2", code == 2, f"实际 {code}")
 
         code, _ = run("--bogus", doc)
         check("未知参数：退出码 2", code == 2, f"实际 {code}")
